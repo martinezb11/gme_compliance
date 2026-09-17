@@ -1,0 +1,12 @@
+2026-08-27 13:50:05,030 INFO Starting monthly compliance processing...
+2026-08-27 13:50:05,030 INFO Using input file: C:\Users\MartinezB11\OneDrive - Cedars-Sinai Health System\Academic Affairs - Data\GME\Compliance\past_lists\old_active_list\active_08_27_2026.csv
+2026-08-27 13:50:05,037 INFO Using input file: C:\Users\MartinezB11\OneDrive - Cedars-Sinai Health System\Academic Affairs - Data\GME\Compliance\past_lists\old_hours_list\hours_08_27_2026.csv
+2026-08-27 13:50:09,789 INFO Analyzing previous month: 2026-07-01 00:00:00 -> 2026-07-31 23:59:59
+2026-08-27 13:50:13,111 INFO Saved output to C:\Users\MartinezB11\OneDrive - Cedars-Sinai Health System\Academic Affairs - Data\GME\Compliance\monthly_compliance_email_list_07_2026.xlsx
+2026-08-27 13:50:13,115 INFO Processing complete.
+2026-08-31 15:21:38,474 INFO Starting monthly compliance processing...
+2026-08-31 15:21:38,478 INFO Using input file: C:\Users\MartinezB11\OneDrive - Cedars-Sinai Health System\Academic Affairs - Data\GME\Compliance\past_lists\old_active_list\active_08_27_2026.csv
+2026-08-31 15:21:38,483 INFO Using input file: C:\Users\MartinezB11\OneDrive - Cedars-Sinai Health System\Academic Affairs - Data\GME\Compliance\past_lists\old_hours_list\hours_08_27_2026.csv
+2026-08-31 15:21:40,420 INFO Analyzing previous month: 2026-07-01 00:00:00 -> 2026-07-31 23:59:59
+2026-08-31 15:21:42,378 INFO Saved output to C:\Users\MartinezB11\OneDrive - Cedars-Sinai Health System\Academic Affairs - Data\GME\Compliance\monthly_compliance_email_list_07_2026.xlsx
+2026-08-31 15:21:42,378 INFO Processing complete.

@@ -1,132 +1,140 @@
 import os
-import pandas as pd
-pd.set_option('future.no_silent_downcasting', True)
-import warnings
-warnings.simplefilter(action='ignore', category=FutureWarning)
-
-from openpyxl import load_workbook
-import numpy as np
-
-import ast
-
-import requests
-import shutil
-
-import logging
 import sys
-import re
-from pathlib import Path
+import shutil
+import logging
+import warnings
+import time
+import gc
 from datetime import datetime, timedelta
+
+import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
-# Configure the logger
+pd.set_option('future.no_silent_downcasting', True)
+warnings.simplefilter(action='ignore', category=FutureWarning)
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+LOG_FILE = os.path.join(SCRIPT_DIR, 'gme_weekly_compliance.log')
+
 logging.basicConfig(
-    level=logging.DEBUG,  # Log at DEBUG level
+    level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s',
     handlers=[
-        logging.FileHandler('app.log'),  # Log to a file
-        logging.StreamHandler()          # Log to console as well
+        logging.FileHandler(LOG_FILE, encoding='utf-8'),
+        logging.StreamHandler()
     ]
 )
 
-# Redirect print to the logging module
-class LoggerWriter(object):
+class LoggerWriter:
     def __init__(self, level):
         self.level = level
 
     def write(self, message):
-        if message.strip():  # Ignore empty messages (like newlines)
+        if message.strip():
             self.level(message)
 
     def flush(self):
         pass
 
-current_directory = os.getcwd()
-
-# Redirect stdout to log to the console and the file
 sys.stdout = LoggerWriter(logging.info)
 sys.stderr = LoggerWriter(logging.error)
-print("#############################################################################################################################################################")
 
-today = pd.Timestamp.today()
 
-try:
-    # Works when running as a .py script
-    current_directory = os.path.dirname(os.path.abspath(__file__))
-except NameError:
-    # Fallback for notebooks or interactive shells
-    current_directory = os.getcwd()
+def fail(message):
+    """Print a teammate-friendly error and exit with a nonzero status."""
+    print("")
+    print("============================================================")
+    print("FAILED - Weekly Compliance file was NOT created")
+    print(message)
+    print("No emails should be sent from Power Automate.")
+    print(f"Technical log: {LOG_FILE}")
+    print("============================================================")
+    raise SystemExit(1)
 
-#BASE_DIR = Path(__file__).resolve().parent
 
-#folder_path = Path(
-#    os.environ.get("FOLDER_PATH_gme_compliance", BASE_DIR)
-#)
+def handle_unexpected_exception(exc_type, exc_value, exc_traceback):
+    """Log unexpected processing errors and leave a simple message on screen."""
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc_value, exc_traceback)
+        return
 
-folder_path = os.environ["FOLDER_PATH_gme_compliance"]
+    logging.error(
+        "Unexpected error while generating the weekly compliance file.",
+        exc_info=(exc_type, exc_value, exc_traceback),
+    )
+    print("")
+    print("============================================================")
+    print("FAILED - Weekly Compliance file was NOT created")
+    print("An unexpected processing error occurred.")
+    print("The source files were left in place whenever possible.")
+    print("Do not run the Power Automate email flow.")
+    print(f"Technical log: {LOG_FILE}")
+    print("============================================================")
 
-old_file_folder = 'past_lists'
 
-old_file_folder_path = os.path.join(folder_path, old_file_folder)
+sys.excepthook = handle_unexpected_exception
 
-# Load Excel files into a DataFrame
 
+print("============================================================")
+print("GME WEEKLY COMPLIANCE")
+print("============================================================")
+print("Checking setup and required files...")
+
+folder_path = os.environ.get('FOLDER_PATH_gme_compliance', '').strip().strip('"')
+if not folder_path:
+    fail("The shared GME folder has not been configured. Run the batch file and complete the one-time folder setup.")
+
+folder_path = os.path.abspath(os.path.expandvars(os.path.expanduser(folder_path)))
+if not os.path.isdir(folder_path):
+    fail(f"The configured GME folder could not be found:\n{folder_path}\nRun the batch file again and enter the correct shared-folder path.")
+
+old_file_folder_path = os.path.join(folder_path, 'past_lists')
+old_active_file_path = os.path.join(old_file_folder_path, 'old_active_list')
+old_hours_file_path = os.path.join(old_file_folder_path, 'old_hours_list')
+old_compliance_file_path = os.path.join(old_file_folder_path, 'old_compliance_list')
+
+for archive_folder in (old_active_file_path, old_hours_file_path, old_compliance_file_path):
+    os.makedirs(archive_folder, exist_ok=True)
 
 active_file_name = 'active.xlsx'
 hours_file_name = 'hours.xlsx'
+pd_list_file_name = 'PA and PD listing July 2026.xlsx'
 
 active_file_path = os.path.join(folder_path, active_file_name)
 hours_file_path = os.path.join(folder_path, hours_file_name)
-
-active = pd.read_excel(active_file_path)
-hours = pd.read_excel(hours_file_path)
-
-
-# load in directors info
-pd_list_file_name = 'PA and PD listing July 2026.xlsx'
 pd_list_file_path = os.path.join(folder_path, pd_list_file_name)
-pd_list = pd.read_excel(pd_list_file_path)
 
+required_files = [active_file_path, hours_file_path, pd_list_file_path]
+missing_files = [os.path.basename(path) for path in required_files if not os.path.isfile(path)]
+if missing_files:
+    fail(
+        "Missing required file(s): " + ", ".join(missing_files) +
+        f"\nPlace the required file(s) in:\n{folder_path}"
+    )
 
+for path in required_files:
+    print(f"[OK] {os.path.basename(path)}")
 
-# generating new active file, move old into "past" folder
-src_file_name = "weekly_compliance_email_list.xlsx"
-src_file = os.path.join(folder_path, src_file_name)
-target_folder_name = "past_lists/old_compliance_list"
-target_folder = os.path.join(folder_path, target_folder_name)
+# Remove an abandoned temporary output from a previously interrupted run.
+temp_output = os.path.join(folder_path, 'weekly_compliance_email_list_NEW.xlsx')
+if os.path.exists(temp_output):
+    try:
+        os.remove(temp_output)
+    except OSError as exc:
+        fail(f"A temporary output file is open or locked:\n{temp_output}\nClose Excel and try again.\nDetails: {exc}")
 
-os.makedirs(target_folder, exist_ok=True)
+try:
+    active = pd.read_excel(active_file_path)
+    hours = pd.read_excel(hours_file_path)
+    pd_list = pd.read_excel(pd_list_file_path)
+except PermissionError:
+    fail("One of the required Excel files is open or locked. Close the Excel files and run the batch file again.")
+except Exception as exc:
+    fail(f"The required Excel files could not be read. Confirm they are valid Excel exports and try again.\nDetails: {exc}")
 
-
-# Get today's date
-today = datetime.today().replace(hour=0, minute=0, second=0, microsecond=0)
-
-weekday = today.weekday()  # Monday=0, ..., Sunday=6
-
-# Determine reference date
-if weekday == 0:  # Monday
-    # Get previous Thursday
-    ref_date = today - timedelta(days=4)
-elif weekday == 3:  # Thursday
-    # Get previous Monday
-    ref_date = today - timedelta(days=3)
-else:
-    # Default: just use today
-    ref_date = today
-
-# Format the reference date
-date_str = ref_date.strftime("%m_%d_%Y")
-
-# Build new file name
-base_name, ext = os.path.splitext(os.path.basename(src_file))
-new_file_name = f"{base_name}_{date_str}{ext}"
-dst_file = os.path.join(target_folder, new_file_name)
-
-# Move the file
-shutil.move(src_file, dst_file)
-print(f"Moved file to: {dst_file}")
-
+print("Required files loaded successfully.")
+print("Processing last week's compliance data...")
 
 hours[['Trainee Last Name', 'Trainee First Name']] = hours['Person'].str.split(',', n=1, expand=True)
 
@@ -185,12 +193,12 @@ active['Program Admin Email'] = active['Program Admin Email'].str.lower()
 
 pd_list['programcoordinatoremail'] = pd_list['programcoordinatoremail'].str.lower()
 active = active[active['Status']!='Chief Resident']
-pd_list_columns = ['program', 'department', 'programdirector_first_name',
-       'programdirector_last_name', 'programdirector', 'programdirectoremail',
+pd_list_columns = ['program', 'department', 'programdirector','programdirector_first_name',
+       'programdirector_last_name', 'programdirectoremail',
        'programcoordinator', 'programcoordinatoremail']
 
-pd_list_columns_update = ['Program', 'department', 'Program Director First Name',
-       'Program Director Last Name', 'programdirector', 'Program Director Email',
+pd_list_columns_update = ['Program', 'department', 'Program Director', 'Program Director First Name',
+       'Program Director Last Name', 'Program Director Email',
        'programcoordinator', 'Program Admin Email']
 pd_list.columns = pd_list_columns_update
 # filter down hours based on week of interest
@@ -214,9 +222,32 @@ end_of_last_week = end_of_last_week.replace(hour=23, minute=59, second=0, micros
 
 
 
+#added for sftp files
+hours['Actual End'] = pd.to_datetime(
+    hours['Actual End'],
+    format='%m/%d/%Y, %I:%M:%S %p',
+    errors='coerce'
+)
+
+hours['Actual Start'] = pd.to_datetime(
+    hours['Actual Start'],
+    format='%m/%d/%Y, %I:%M:%S %p',
+    errors='coerce'
+)
+
+mask = (
+    (hours['Actual End'] >= start_of_last_week) &
+    (hours['Actual Start'] <= end_of_last_week)
+)
+
+df_last_week = hours.loc[mask].copy()
+
+
+
+
 # Filter rows between end and start of week
-mask = (hours['Actual End'] >= start_of_last_week) & (hours['Actual Start'] <= end_of_last_week)
-df_last_week = hours.loc[mask].copy() 
+#mask = (hours['Actual End'] >= start_of_last_week) & (hours['Actual Start'] <= end_of_last_week)
+#df_last_week = hours.loc[mask].copy() 
 
 #use different week for resQ and violations, we don't need to check for cross over times
 mask_non_hours = (hours['Actual Start'] >= start_of_last_week) & (hours['Actual Start'] <= end_of_last_week)
@@ -354,6 +385,8 @@ consolidated_df = table.groupby(id_cols, as_index=False).agg(
     {col: 'first' for col in value_cols}
 )
 columns_to_use = ['Program Admin Email','Program Director First Name', 'Program Director Last Name', 'Program Director Email', 'Program']
+
+
 consolidated_df1 = consolidated_df.merge(pd_list[columns_to_use], 
                                          on=["Program Admin Email","Program"], how="left")
 
@@ -367,43 +400,6 @@ consolidated_df1 = consolidated_df1[consolidated_df1['Program'].isin(pilots)]
 
 
 
-# Load Excel files into a DataFrame
-
-active_file_name = 'active.xlsx'
-hours_file_name = 'hours.xlsx'
-
-active_file_path = os.path.join(folder_path, active_file_name)
-hours_file_path = os.path.join(folder_path, hours_file_name)
-
-
-new_active_file_path = os.path.join(old_file_folder_path, 'old_active_list')
-new_hours_file_path = os.path.join(old_file_folder_path, 'old_hours_list')
-
-date_str = datetime.today().strftime("%m_%d_%Y")  # e.g., "10_22_2025"
-
-# Build new file name
-base_name, ext = os.path.splitext(os.path.basename(active_file_name))
-new_active_file_name = f"{base_name}_{date_str}{ext}"
-
-# Get the full destination path
-active_destination_file = os.path.join(new_active_file_path, new_active_file_name)
-
-# Move the file
-shutil.move(active_file_path, active_destination_file)
-#print(source_file, destination_file)
-print(f'Moved: {new_active_file_name}')
-
-# Build new file name
-base_name, ext = os.path.splitext(os.path.basename(hours_file_name))
-new_hours_file_name = f"{base_name}_{date_str}{ext}"
-
-# Get the full destination path
-hours_destination_file = os.path.join(new_hours_file_path, new_hours_file_name)
-
-
-shutil.move(hours_file_path, hours_destination_file)
-#print(source_file, destination_file)
-print(f'Moved: {new_hours_file_name}')
 qc_df = (consolidated_df1
         .groupby('Program')
         .size()
@@ -421,9 +417,10 @@ summary_df = pd.DataFrame({'FullSummary': [full_summary]})
 
 compliance_list_name = 'weekly_compliance_email_list.xlsx'
 compliance_list_location = os.path.join(folder_path, compliance_list_name)
+temp_compliance_list_location = os.path.join(folder_path, 'weekly_compliance_email_list_NEW.xlsx')
 
 # --- Save both DataFrames ---
-with pd.ExcelWriter(compliance_list_location, engine='openpyxl') as writer:
+with pd.ExcelWriter(temp_compliance_list_location, engine='openpyxl') as writer:
     consolidated_df1.to_excel(writer, sheet_name="Sheet1", index=False)
     summary_df.to_excel(writer, sheet_name="Sheet2", index=False)
 
@@ -434,16 +431,14 @@ except NameError:
     pass
 
 
-import time
 # small pause to let OS release file lock
 time.sleep(2)   # try 2 seconds; increase to 3-4 if still locked
 
-import gc
 # force garbage collection
 gc.collect()
 
 # --- Reopen workbook to add tables ---
-wb = load_workbook(compliance_list_location)
+wb = load_workbook(temp_compliance_list_location)
 
 # --- Table for Sheet1 ---
 ws1 = wb["Sheet1"]
@@ -466,13 +461,63 @@ tab2.tableStyleInfo = style2
 ws2.add_table(tab2)
 
 # --- Save ---
-wb.save(compliance_list_location)
+wb.save(temp_compliance_list_location)
 wb.close()
 del wb
 gc.collect()
-import os
-try:
-    with open(compliance_list_location, 'a'):
-        print("File is writable")
-except Exception as e:
-    print("File still locked:", e)
+# Verify the completed temporary workbook before changing any source files.
+if not os.path.exists(temp_compliance_list_location) or os.path.getsize(temp_compliance_list_location) == 0:
+    raise RuntimeError("The compliance workbook was not created successfully. Source files were not archived.")
+
+# Archive the previously published compliance workbook only after the new one is ready.
+if os.path.exists(compliance_list_location):
+    today_for_archive = datetime.today().replace(hour=0, minute=0, second=0, microsecond=0)
+    weekday = today_for_archive.weekday()
+    if weekday == 0:      # Monday -> previous Thursday
+        ref_date = today_for_archive - timedelta(days=4)
+    elif weekday == 3:    # Thursday -> previous Monday
+        ref_date = today_for_archive - timedelta(days=3)
+    else:
+        ref_date = today_for_archive
+
+    old_output_name = f"weekly_compliance_email_list_{ref_date.strftime('%m_%d_%Y')}.xlsx"
+    old_output_destination = os.path.join(old_compliance_file_path, old_output_name)
+
+    # Avoid an overwrite error if a run is repeated on the same day.
+    if os.path.exists(old_output_destination):
+        timestamp = datetime.now().strftime('%H%M%S')
+        old_output_destination = os.path.join(
+            old_compliance_file_path,
+            f"weekly_compliance_email_list_{ref_date.strftime('%m_%d_%Y')}_{timestamp}.xlsx"
+        )
+
+    shutil.move(compliance_list_location, old_output_destination)
+    print(f"Archived previous compliance file: {os.path.basename(old_output_destination)}")
+
+# Publish the verified workbook under the filename expected by Power Automate.
+os.replace(temp_compliance_list_location, compliance_list_location)
+
+# Archive this run's input files only after the final workbook has been published.
+archive_date = datetime.today().strftime('%m_%d_%Y')
+for source_path, archive_folder, base_filename in [
+    (active_file_path, old_active_file_path, 'active.xlsx'),
+    (hours_file_path, old_hours_file_path, 'hours.xlsx'),
+]:
+    base_name, ext = os.path.splitext(base_filename)
+    archive_name = f"{base_name}_{archive_date}{ext}"
+    archive_destination = os.path.join(archive_folder, archive_name)
+
+    if os.path.exists(archive_destination):
+        timestamp = datetime.now().strftime('%H%M%S')
+        archive_name = f"{base_name}_{archive_date}_{timestamp}{ext}"
+        archive_destination = os.path.join(archive_folder, archive_name)
+
+    shutil.move(source_path, archive_destination)
+    print(f"Archived input file: {archive_name}")
+
+print("")
+print("============================================================")
+print("SUCCESS - Weekly Compliance file created")
+print(f"Output: {compliance_list_location}")
+print("You may now continue to the Power Automate flow.")
+print("============================================================")

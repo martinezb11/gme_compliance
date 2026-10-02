@@ -72,7 +72,7 @@ old_file_folder_path = os.path.join(folder_path, old_file_folder)
 
 # Load Excel files into a DataFrame
 
-folder_path_for_files = Path(folder_path)
+folder_path_for_files = Path(folder_path) / "sftp_files"
 
 BUSINESS_TIMEZONE = ZoneInfo("America/Los_Angeles")
 

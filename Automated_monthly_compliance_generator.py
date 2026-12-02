@@ -17,7 +17,9 @@ import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
+from dotenv import load_dotenv
 
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 # ---------- CONFIG ----------
 folder_path = os.environ["FOLDER_PATH_gme_compliance"]
